@@ -3,8 +3,8 @@ import path from "node:path";
 import { Hono } from "hono";
 import { upgradeWebSocket } from "@hono/node-server";
 import { z } from "zod";
-import { CARD_KINDS, PERMISSION_MODES } from "../shared/types.js";
-import type { CardKind, PermissionMode } from "../shared/types.js";
+import { CARD_ACTORS, CARD_KINDS, CARD_ORIGINS, PERMISSION_MODES } from "../shared/types.js";
+import type { CardKind, CardOrigin, CardActor, PermissionMode } from "../shared/types.js";
 import { handleMcpMessage } from "./mcp.js";
 import { resolveProjectFile, type Store } from "./store.js";
 import type { Runtime } from "./runtime.js";
@@ -33,6 +33,16 @@ const cardSchema = z.object({
   width: z.number().optional(),
   height: z.number().optional(),
   sourceMessageId: z.string().max(80).optional(),
+  provenance: z
+    .object({
+      actor: z.enum(CARD_ACTORS as unknown as [CardActor, ...CardActor[]]),
+      origin: z.enum(CARD_ORIGINS as unknown as [CardOrigin, ...CardOrigin[]]),
+      sessionId: z.string().max(80).optional(),
+      toolUseId: z.string().max(80).optional(),
+      toolName: z.string().max(120).optional(),
+      duplicateOf: z.string().max(80).optional(),
+    })
+    .optional(),
 });
 
 export interface AppOptions {
@@ -152,6 +162,7 @@ export function createApp(opts: AppOptions) {
               y: z.number(),
               width: z.number().optional(),
               height: z.number().optional(),
+              resized: z.boolean().optional(),
             }),
           )
           .max(500),
@@ -159,7 +170,7 @@ export function createApp(opts: AppOptions) {
       .safeParse(await readJson(c));
     if (!parsed.success) return c.json({ error: "Invalid layout" }, 400);
     opts.runtime.layout(parsed.data.items);
-    return c.json({ ok: true });
+    return c.json({ ok: true, cards: opts.runtime.readCanvas() });
   });
 
   app.delete("/api/cards", async (c) => {
@@ -242,7 +253,13 @@ export function createApp(opts: AppOptions) {
       if (headerSession && mcpSession && headerSession !== mcpSession) {
         return c.json({ error: "session mismatch" }, 404);
       }
-      const response = await handleMcpMessage(message as Parameters<typeof handleMcpMessage>[0], opts.runtime);
+      const response = await handleMcpMessage(message as Parameters<typeof handleMcpMessage>[0], {
+        pin: (input) => opts.runtime.pin(input),
+        readCanvas: () => opts.runtime.readCanvas(),
+        readSelection: () => opts.runtime.readSelection(),
+        updateCard: (id, patch) => opts.runtime.updateCard(id, patch, { actor: "claude", asUpdate: true }),
+        requestPermission: (args) => opts.runtime.requestPermission(args),
+      });
       if (response) responses.push(response);
     }
     if (responses.length === 0) return c.body(null, 202);

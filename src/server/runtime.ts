@@ -16,8 +16,10 @@ import type {
   Viewport,
 } from "../shared/types.js";
 import { CARD_KINDS, nowIso, uid } from "../shared/types.js";
+import type { CardActor, CardSourceRef } from "../shared/types.js";
 import { extractRefs, linkTitle } from "./autocapture.js";
 import { createCard, findDuplicate, normalizeProjectPath, pathFromWriteTool } from "./cards.js";
+import { applyCardPatch, applyLayoutChange, cleanSource, recordDuplicate, recordRepin } from "../shared/history.js";
 import { renderPrompt } from "./prompt.js";
 import type { PinArgs } from "./mcp.js";
 import { Store } from "./store.js";
@@ -134,6 +136,7 @@ export class Runtime {
     this.focusedId = sessionId;
     const attached = this.canvas.cards.filter((card) => cardIds.includes(card.id));
     const images: { mime: string; base64: string }[] = [];
+    const userId = uid("user");
     const blocks: ChatMessage["blocks"] = [{ id: uid("text"), type: "text", text }];
     const notes: string[] = [];
     for (const assetId of assetIds) {
@@ -150,6 +153,8 @@ export class Runtime {
               assetId,
               mime: info.mime,
               path: `.aicanvas/assets/${info.file}`,
+              sourceMessageId: userId,
+              provenance: { actor: "user", origin: "drop", sessionId: session.id },
             },
             this.canvas.cards,
           ),
@@ -162,7 +167,7 @@ export class Runtime {
       }
     }
     const user: ChatMessage = {
-      id: uid("user"),
+      id: userId,
       role: "user",
       blocks,
       attachments: attached.map((card) => ({ id: card.id, title: card.title, kind: card.kind })),
@@ -171,7 +176,7 @@ export class Runtime {
     session.messages.push(user);
     if (session.title === "New chat") session.title = text.replace(/\s+/g, " ").trim().slice(0, 64) || "New chat";
     session.updatedAt = nowIso();
-    this.captureText(text, user.id);
+    this.captureText(session.id, text, user.id);
     this.commitCanvas(true);
     this.store.saveSession(session);
     this.hub.broadcast({ type: "sessions", sessions: this.sessions() });
@@ -255,8 +260,14 @@ export class Runtime {
 
   pin(input: PinArgs): { card: Card; created: boolean } {
     const filePath = input.path ? normalizeProjectPath(this.store.root, input.path) : undefined;
+    const source = this.toolSource(/pin_card/, input.source_message_id);
     const duplicate = findDuplicate(this.canvas.cards, input.kind, input.url, filePath);
-    if (duplicate) return { card: duplicate, created: false };
+    if (duplicate) {
+      const card = recordRepin(duplicate, { at: nowIso(), actor: "claude", source });
+      this.replaceCard(card);
+      this.commitCanvas(true);
+      return { card, created: false };
+    }
     const card = createCard(
       {
         kind: input.kind,
@@ -265,7 +276,14 @@ export class Runtime {
         language: input.language,
         url: input.url,
         path: filePath,
-        sourceMessageId: input.source_message_id,
+        sourceMessageId: source?.messageId,
+        provenance: {
+          actor: "claude",
+          origin: "mcp",
+          sessionId: source?.sessionId,
+          toolUseId: source?.toolUseId,
+          toolName: source?.toolName,
+        },
       },
       this.canvas.cards,
     );
@@ -289,19 +307,33 @@ export class Runtime {
     this.selection = ids;
   }
 
-  updateCard(id: string, patch: Record<string, unknown>): Card | null {
+  updateCard(
+    id: string,
+    patch: Record<string, unknown>,
+    meta?: { actor?: CardActor; asUpdate?: boolean; source?: CardSourceRef },
+  ): Card | null {
     const card = this.canvas.cards.find((item) => item.id === id);
     if (!card) return null;
-    if (typeof patch.title === "string" && patch.title.trim()) card.title = patch.title.slice(0, 200);
-    if (typeof patch.content === "string") card.content = patch.content;
-    if (typeof patch.url === "string") card.url = patch.url;
-    if (typeof patch.path === "string") card.path = normalizeProjectPath(this.store.root, patch.path);
-    if (typeof patch.kind === "string" && (CARD_KINDS as readonly string[]).includes(patch.kind)) {
-      card.kind = patch.kind as CardKind;
-    }
-    card.updatedAt = nowIso();
+    const actor = meta?.actor ?? "user";
+    const source = meta?.source ?? (actor === "claude" ? this.toolSource(/update_card/) : undefined);
+    const next = applyCardPatch(
+      card,
+      {
+        title: typeof patch.title === "string" ? patch.title : undefined,
+        content: typeof patch.content === "string" ? patch.content : undefined,
+        url: typeof patch.url === "string" ? patch.url : undefined,
+        path: typeof patch.path === "string" ? normalizeProjectPath(this.store.root, patch.path) : undefined,
+        kind: typeof patch.kind === "string" && (CARD_KINDS as readonly string[]).includes(patch.kind) ? (patch.kind as CardKind) : undefined,
+        color: typeof patch.color === "string" ? patch.color : undefined,
+        width: typeof patch.width === "number" ? patch.width : undefined,
+        height: typeof patch.height === "number" ? patch.height : undefined,
+      },
+      { at: nowIso(), actor, asUpdate: meta?.asUpdate ?? actor === "claude", source },
+    );
+    if (next === card) return card;
+    this.replaceCard(next);
     this.commitCanvas(true);
-    return card;
+    return next;
   }
 
   addCard(input: Parameters<typeof createCard>[0]): Card {
@@ -309,32 +341,53 @@ export class Runtime {
     const duplicate =
       input.kind === "link" || input.kind === "file" ? findDuplicate(this.canvas.cards, input.kind, input.url, filePath) : undefined;
     if (duplicate) {
-      if (input.x != null && input.y != null) {
-        duplicate.x = input.x;
-        duplicate.y = input.y;
-        duplicate.updatedAt = nowIso();
-        this.commitCanvas(true);
-      }
-      return duplicate;
+      const card = recordRepin(duplicate, {
+        at: nowIso(),
+        actor: input.provenance?.actor ?? "user",
+        x: input.x,
+        y: input.y,
+        source: cleanSource({
+          messageId: input.sourceMessageId,
+          sessionId: input.provenance?.sessionId,
+          toolUseId: input.provenance?.toolUseId,
+          toolName: input.provenance?.toolName,
+        }),
+      });
+      this.replaceCard(card);
+      this.commitCanvas(true);
+      return card;
     }
     const card = createCard({ ...input, path: filePath ?? input.path }, this.canvas.cards);
     this.canvas.cards.push(card);
+    const originalId = input.provenance?.duplicateOf;
+    if (originalId) {
+      const original = this.canvas.cards.find((item) => item.id === originalId);
+      if (original) {
+        this.replaceCard(
+          recordDuplicate(original, {
+            at: card.createdAt,
+            actor: input.provenance?.actor ?? "user",
+            source: { cardId: card.id },
+          }),
+        );
+      }
+    }
     this.commitCanvas(true);
     return card;
   }
 
-  layout(items: { id: string; x: number; y: number; width?: number; height?: number }[]) {
+  layout(items: { id: string; x: number; y: number; width?: number; height?: number; resized?: boolean }[]) {
     const byId = new Map(items.map((item) => [item.id, item]));
-    for (const card of this.canvas.cards) {
+    const at = nowIso();
+    let changed = false;
+    this.canvas.cards = this.canvas.cards.map((card) => {
       const next = byId.get(card.id);
-      if (!next) continue;
-      card.x = next.x;
-      card.y = next.y;
-      if (next.width) card.width = next.width;
-      if (next.height) card.height = next.height;
-      card.updatedAt = nowIso();
-    }
-    this.commitCanvas(false);
+      if (!next) return card;
+      const updated = applyLayoutChange(card, next, { at, actor: "user" });
+      if (updated !== card) changed = true;
+      return updated;
+    });
+    if (changed) this.commitCanvas(false);
   }
 
   removeCards(ids: string[]) {
@@ -421,7 +474,7 @@ export class Runtime {
         session.claudeSessionId = event.sessionId;
       }
       transcript = applyEvent(transcript, event);
-      this.captureFromEvent(event);
+      this.captureFromEvent(sessionId, event);
     }
     session.messages = transcript.messages;
     if (transcript.claudeSessionId) session.claudeSessionId = transcript.claudeSessionId;
@@ -440,34 +493,58 @@ export class Runtime {
     }
   }
 
-  private captureFromEvent(event: NormalizedEvent) {
-    if (event.type === "tool_use_end") this.addWrittenFile(event.toolUseId, event.name, event.input);
+  private captureFromEvent(sessionId: string, event: NormalizedEvent) {
+    if (event.type === "tool_use_end") this.addWrittenFile(sessionId, event.toolUseId, event.name, event.input);
     if (event.type === "assistant_message") {
       for (const block of event.content) {
-        if (block.type === "tool_use" && block.id) this.addWrittenFile(block.id, block.name ?? "", block.input);
+        if (block.type === "tool_use" && block.id) this.addWrittenFile(sessionId, block.id, block.name ?? "", block.input);
       }
     }
   }
 
-  private addWrittenFile(toolUseId: string, name: string, input: unknown) {
+  private addWrittenFile(sessionId: string, toolUseId: string, name: string, input: unknown) {
     if (this.capturedTools.has(toolUseId)) return;
     const filePath = pathFromWriteTool(name, input);
     if (!filePath) return;
     this.capturedTools.add(toolUseId);
     const normalized = normalizeProjectPath(this.store.root, filePath);
     if (findDuplicate(this.canvas.cards, "file", undefined, normalized)) return;
+    const session = this.cache.get(sessionId);
+    const message = session?.messages.find((item) =>
+      item.blocks.some((block) => block.type === "tool" && block.toolUseId === toolUseId),
+    );
     this.canvas.cards.push(
-      createCard({ kind: "file", title: path.basename(normalized), path: normalized, content: normalized }, this.canvas.cards),
+      createCard(
+        {
+          kind: "file",
+          title: path.basename(normalized),
+          path: normalized,
+          content: normalized,
+          sourceMessageId: message?.id,
+          provenance: { actor: "auto", origin: "write", sessionId, toolUseId, toolName: name },
+        },
+        this.canvas.cards,
+      ),
     );
     this.commitCanvas(true);
   }
 
-  private captureText(text: string, sourceMessageId: string) {
+  private captureText(sessionId: string, text: string, sourceMessageId: string) {
     const { urls, paths } = extractRefs(text);
     for (const url of urls) {
       if (findDuplicate(this.canvas.cards, "link", url)) continue;
       this.canvas.cards.push(
-        createCard({ kind: "link", title: linkTitle(url), url, content: url, sourceMessageId }, this.canvas.cards),
+        createCard(
+          {
+            kind: "link",
+            title: linkTitle(url),
+            url,
+            content: url,
+            sourceMessageId,
+            provenance: { actor: "auto", origin: "autocapture", sessionId },
+          },
+          this.canvas.cards,
+        ),
       );
     }
     for (const filePath of paths) {
@@ -481,11 +558,42 @@ export class Runtime {
             path: normalized,
             content: normalized,
             sourceMessageId,
+            provenance: { actor: "auto", origin: "autocapture", sessionId },
           },
           this.canvas.cards,
         ),
       );
     }
+  }
+
+  private toolSource(namePattern: RegExp, explicitMessageId?: string): CardSourceRef | undefined {
+    const session =
+      [...this.busy].map((id) => this.cache.get(id)).find((item) => item) ?? this.cache.get(this.focusedId) ?? null;
+    let toolUseId: string | undefined;
+    let toolName: string | undefined;
+    let messageId = explicitMessageId;
+    if (session) {
+      for (let i = session.messages.length - 1; i >= 0; i--) {
+        const message = session.messages[i];
+        if (!message) continue;
+        for (let j = message.blocks.length - 1; j >= 0; j--) {
+          const block = message.blocks[j];
+          if (block?.type === "tool" && namePattern.test(block.name) && block.status === "running") {
+            toolUseId = block.toolUseId;
+            toolName = block.name;
+            messageId = explicitMessageId || message.id;
+            return cleanSource({ messageId, sessionId: session.id, toolUseId, toolName });
+          }
+        }
+      }
+    }
+    return cleanSource({ messageId, sessionId: session?.id });
+  }
+
+  private replaceCard(card: Card) {
+    const index = this.canvas.cards.findIndex((item) => item.id === card.id);
+    if (index === -1) return;
+    this.canvas.cards[index] = card;
   }
 
   private pushNotice(session: Session, text: string) {

@@ -1,8 +1,9 @@
-import { forwardRef, useEffect, useImperativeHandle, useState, type DragEvent } from "react";
+import { createContext, forwardRef, useContext, useEffect, useImperativeHandle, useRef, useState, type DragEvent } from "react";
 import {
   Background,
   BackgroundVariant,
   Controls,
+  NodeResizer,
   ReactFlow,
   ReactFlowProvider,
   applyNodeChanges,
@@ -12,14 +13,17 @@ import {
   type NodeChange,
   type NodeProps,
 } from "@xyflow/react";
-import { Maximize2, StickyNote } from "lucide-react";
-import type { Card } from "../../shared/types";
+import { History, Maximize2, StickyNote } from "lucide-react";
+import type { Card, CardOrigin } from "../../shared/types";
 import { excerptCard } from "../../shared/markdown";
 import { compileReactArtifact, htmlArtifact, IFRAME_SANDBOX } from "../../shared/artifact";
 import { api, assetUrl, rawUrl, uploadFile } from "../lib/api";
 import { highlight } from "../lib/highlight";
 import { useStore, type CanvasController } from "../state";
 import { Button } from "./ui";
+import { HistoryPanel } from "./HistoryPanel";
+
+const OpenHistory = createContext<(id: string) => void>(() => {});
 
 type CardData = { card: Card };
 type FlowNode = Node<CardData, "card">;
@@ -36,9 +40,38 @@ export const CanvasPane = forwardRef<CanvasController>(function CanvasPane(_prop
 
 const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, ref) {
   const store = useStore();
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, getViewport, setViewport } = useReactFlow();
   const dark = document.documentElement.classList.contains("dark");
   const [nodes, setNodes] = useNodesState<FlowNode>(store.canvas.cards.map(toNode));
+  const [historyId, setHistoryId] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const flowRef = useRef({ getViewport, setViewport });
+  flowRef.current = { getViewport, setViewport };
+
+  useEffect(() => {
+    const root = wrapRef.current;
+    if (!root) return;
+    let locked: { x: number; y: number; zoom: number } | null = null;
+    const observer = new ResizeObserver(() => {
+      const api = flowRef.current;
+      if (document.body.classList.contains("is-resizing")) {
+        if (!locked) locked = api.getViewport();
+        const current = api.getViewport();
+        if (
+          locked &&
+          (Math.abs(current.x - locked.x) > 0.5 ||
+            Math.abs(current.y - locked.y) > 0.5 ||
+            Math.abs(current.zoom - locked.zoom) > 0.001)
+        ) {
+          void api.setViewport(locked, { duration: 0 });
+        }
+      } else {
+        locked = null;
+      }
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     setNodes((current) => {
@@ -63,7 +96,13 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
       if (!el?.closest("[data-testid='canvas-drop']")) return false;
       const pos = screenToFlowPosition({ x: clientX, y: clientY });
       const card = excerptCard(excerpt.markdown);
-      void store.addCard({ ...card, sourceMessageId: excerpt.messageId, x: pos.x, y: pos.y });
+      void store.addCard({
+        ...card,
+        sourceMessageId: excerpt.messageId,
+        x: pos.x,
+        y: pos.y,
+        provenance: userProvenance("drag", store.session?.id),
+      });
       return true;
     },
     clearSelection() {
@@ -83,12 +122,16 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
           (change.type === "dimensions" && change.resizing === false),
       );
       if (settled) {
+        const resized = new Set(
+          changes.flatMap((change) => (change.type === "dimensions" && change.resizing === false ? [change.id] : [])),
+        );
         const items = next.map((node) => ({
           id: node.id,
           x: node.position.x,
           y: node.position.y,
-          width: typeof node.style?.width === "number" ? node.style.width : node.measured?.width,
-          height: typeof node.style?.height === "number" ? node.style.height : node.measured?.height,
+          width: nodeWidth(node),
+          height: nodeHeight(node),
+          resized: resized.has(node.id) || undefined,
         }));
         queueMicrotask(() => store.moveCards(items));
       }
@@ -103,7 +146,13 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
     if (custom) {
       const payload = JSON.parse(custom) as { markdown: string; messageId?: string };
       const card = excerptCard(payload.markdown);
-      await store.addCard({ ...card, sourceMessageId: payload.messageId, x: pos.x, y: pos.y });
+      await store.addCard({
+        ...card,
+        sourceMessageId: payload.messageId,
+        x: pos.x,
+        y: pos.y,
+        provenance: userProvenance("drag", store.session?.id),
+      });
       return;
     }
     const files = [...event.dataTransfer.files];
@@ -111,7 +160,15 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
       for (const file of files) {
         const uploaded = await uploadFile(file);
         const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("image/") ? "image" : "file";
-        await store.addCard({ kind, title: file.name, assetId: uploaded.asset.id, mime: uploaded.asset.mime, x: pos.x, y: pos.y });
+        await store.addCard({
+          kind,
+          title: file.name,
+          assetId: uploaded.asset.id,
+          mime: uploaded.asset.mime,
+          x: pos.x,
+          y: pos.y,
+          provenance: userProvenance("drop", store.session?.id),
+        });
       }
       return;
     }
@@ -119,15 +176,37 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
     if (!text) return;
     const first = text.split(/\s+/)[0] || text;
     if (/^https?:\/\//i.test(first)) {
-      await store.addCard({ kind: "link", title: prettyUrl(first), url: first, content: first, x: pos.x, y: pos.y });
+      await store.addCard({
+        kind: "link",
+        title: prettyUrl(first),
+        url: first,
+        content: first,
+        x: pos.x,
+        y: pos.y,
+        provenance: userProvenance("drop", store.session?.id),
+      });
     } else {
-      await store.addCard({ kind: "note", title: "Note", content: text, x: pos.x, y: pos.y });
+      await store.addCard({
+        kind: "note",
+        title: "Note",
+        content: text,
+        x: pos.x,
+        y: pos.y,
+        provenance: userProvenance("drop", store.session?.id),
+      });
     }
+  };
+
+  const historyCard = historyId ? store.canvas.cards.find((card) => card.id === historyId) ?? null : null;
+  const jumpTo = (messageId: string) => {
+    store.setTab("chat");
+    window.setTimeout(() => jump(messageId), 40);
   };
 
   return (
     <div
       className="canvas-wrap"
+      ref={wrapRef}
       data-testid="canvas-drop"
       onDragOver={(event) => {
         event.preventDefault();
@@ -143,7 +222,14 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
             const pos = pane
               ? screenToFlowPosition({ x: pane.left + pane.width / 2 - 80, y: pane.top + 120 })
               : { x: 80, y: 80 };
-            void store.addCard({ kind: "note", title: "Note", content: "", x: pos.x, y: pos.y });
+            void store.addCard({
+              kind: "note",
+              title: "Note",
+              content: "",
+              x: pos.x,
+              y: pos.y,
+              provenance: userProvenance("manual-note", store.session?.id),
+            });
           }}
         >
           <StickyNote size={14} /> Note
@@ -157,6 +243,7 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
           <p>Drop a file, a link, or a note. Drag a sentence out of the chat, or pin it.</p>
         </div>
       )}
+      <OpenHistory.Provider value={(id) => setHistoryId((current) => (current === id ? null : id))}>
       <ReactFlow
         nodes={nodes}
         edges={[]}
@@ -189,25 +276,52 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
         <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color={dark ? "#3a342f" : "#d5cdc3"} />
         <Controls showInteractive={false} />
       </ReactFlow>
+      </OpenHistory.Provider>
+      {historyCard && <HistoryPanel card={historyCard} onClose={() => setHistoryId(null)} onJump={jumpTo} />}
     </div>
   );
 });
 
 function CardNode({ data, selected }: NodeProps<FlowNode>) {
   const store = useStore();
+  const openHistory = useContext(OpenHistory);
   const card = data.card;
+  const tint = card.color && /^#[0-9a-fA-F]{6}$/.test(card.color) ? card.color : "";
   return (
-    <article className={`card ${selected ? "is-selected" : ""}`} data-testid="card" data-kind={card.kind}>
+    <article
+      className={`card ${selected ? "is-selected" : ""}`}
+      data-testid="card"
+      data-kind={card.kind}
+      data-origin={card.history?.created.origin ?? "unknown"}
+      style={tint ? { boxShadow: `inset 4px 0 0 ${tint}${selected ? ", 0 0 0 2px var(--accent)" : ""}` } : undefined}
+    >
+      <NodeResizer
+        isVisible={Boolean(selected)}
+        minWidth={200}
+        minHeight={120}
+        color="var(--accent)"
+        lineClassName="card-resize-line"
+        handleClassName="card-resize-handle"
+      />
       <header>
         <span className="kind">{card.kind}</span>
         <strong>{card.title}</strong>
         <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+          <button
+            className="tiny icon-tiny nodrag nopan"
+            data-testid="card-history"
+            aria-label="Card history"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => openHistory(card.id)}
+          >
+            <History size={13} />
+          </button>
           {card.sourceMessageId && (
-            <button className="tiny" data-testid="jump-source" onPointerDown={(event) => event.stopPropagation()} onClick={() => jump(card.sourceMessageId || "")}>
+            <button className="tiny nodrag nopan" data-testid="jump-source" onPointerDown={(event) => event.stopPropagation()} onClick={() => jump(card.sourceMessageId || "")}>
               Chat
             </button>
           )}
-          <button className="tiny" aria-label="Remove card" onPointerDown={(event) => event.stopPropagation()} onClick={() => void store.deleteCards([card.id])}>
+          <button className="tiny nodrag nopan" aria-label="Remove card" onPointerDown={(event) => event.stopPropagation()} onClick={() => void store.deleteCards([card.id])}>
             Remove
           </button>
         </span>
@@ -221,14 +335,7 @@ function CardNode({ data, selected }: NodeProps<FlowNode>) {
 
 function CardBody({ card, onChange }: { card: Card; onChange: (content: string) => void }) {
   if (card.kind === "note") {
-    return (
-      <textarea
-        className="note-edit nodrag nopan nowheel"
-        value={card.content || ""}
-        placeholder="Write something worth keeping."
-        onChange={(event) => onChange(event.target.value)}
-      />
-    );
+    return <NoteEditor value={card.content || ""} onCommit={onChange} />;
   }
   if (card.kind === "link" && card.url) {
     return (
@@ -297,6 +404,63 @@ function MermaidBlock({ source }: { source: string }) {
   }, [source]);
   if (!svg) return <pre>{source}</pre>;
   return <div className="mermaid-svg" dangerouslySetInnerHTML={{ __html: svg }} />;
+}
+
+function NoteEditor({ value, onCommit }: { value: string; onCommit: (content: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  const committed = useRef(value);
+  const onCommitRef = useRef(onCommit);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  onCommitRef.current = onCommit;
+
+  useEffect(() => {
+    if (document.activeElement === areaRef.current) return;
+    if (value !== committed.current) {
+      committed.current = value;
+      setDraft(value);
+    }
+  }, [value]);
+
+  useEffect(() => {
+    if (draft === committed.current) return;
+    const timer = window.setTimeout(() => {
+      if (draft === committed.current) return;
+      committed.current = draft;
+      onCommitRef.current(draft);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [draft]);
+
+  return (
+    <textarea
+      ref={areaRef}
+      className="note-edit nodrag nopan nowheel"
+      value={draft}
+      placeholder="Write something worth keeping."
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        if (draft === committed.current) return;
+        committed.current = draft;
+        onCommitRef.current(draft);
+      }}
+    />
+  );
+}
+
+function userProvenance(origin: CardOrigin, sessionId?: string) {
+  return { actor: "user" as const, origin, sessionId };
+}
+
+function nodeWidth(node: FlowNode) {
+  if (typeof node.width === "number") return node.width;
+  if (typeof node.style?.width === "number") return node.style.width;
+  return node.measured?.width;
+}
+
+function nodeHeight(node: FlowNode) {
+  if (typeof node.height === "number") return node.height;
+  if (typeof node.style?.height === "number") return node.style.height;
+  return node.measured?.height;
 }
 
 function toNode(card: Card): FlowNode {

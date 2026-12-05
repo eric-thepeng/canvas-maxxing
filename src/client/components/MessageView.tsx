@@ -54,6 +54,7 @@ export function MessageView({ message }: { message: ChatMessage }) {
                     title: markdown.replace(/\s+/g, " ").trim().slice(0, 48) || "Message",
                     content: markdown,
                     sourceMessageId: message.id,
+                    provenance: { actor: "user", origin: "pin", sessionId: store.session?.id },
                   })
                 }
               >
@@ -77,7 +78,13 @@ function BlockView({ block, messageId }: { block: Block; messageId: string }) {
       <MarkdownBody
         markdown={block.text}
         messageId={messageId}
-        onPin={(partial) => void store.addCard({ ...partial, sourceMessageId: messageId })}
+        onPin={(partial) =>
+          void store.addCard({
+            ...partial,
+            sourceMessageId: messageId,
+            provenance: { actor: "user", origin: "pin", sessionId: store.session?.id },
+          })
+        }
       />
     );
   }

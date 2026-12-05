@@ -13,6 +13,79 @@ export const CARD_KINDS = [
 
 export type CardKind = (typeof CARD_KINDS)[number];
 
+export const CARD_ACTORS = ["user", "claude", "auto", "unknown"] as const;
+export type CardActor = (typeof CARD_ACTORS)[number];
+
+export const CARD_ORIGINS = [
+  "manual-note",
+  "drag",
+  "pin",
+  "drop",
+  "autocapture",
+  "write",
+  "mcp",
+  "duplicate",
+  "unknown",
+] as const;
+export type CardOrigin = (typeof CARD_ORIGINS)[number];
+
+export const CARD_CHANGE_KINDS = [
+  "content",
+  "title",
+  "update",
+  "resize",
+  "color",
+  "repin",
+  "duplicate",
+  "move",
+] as const;
+export type CardChangeKind = (typeof CARD_CHANGE_KINDS)[number];
+
+/** Where a card came from: a chat message, a session, or a tool call. */
+export interface CardSourceRef {
+  messageId?: string;
+  sessionId?: string;
+  toolUseId?: string;
+  toolName?: string;
+  cardId?: string;
+}
+
+export interface CardCreated {
+  at: string;
+  actor: CardActor;
+  origin: CardOrigin;
+  source?: CardSourceRef;
+}
+
+export interface CardChange {
+  id: string;
+  at: string;
+  kind: CardChangeKind;
+  actor: CardActor;
+  summary: string;
+  previousContent?: string;
+  previousTitle?: string;
+  previousColor?: string;
+  previousSize?: { width: number; height: number };
+  position?: { x: number; y: number };
+  source?: CardSourceRef;
+}
+
+export interface CardHistory {
+  created: CardCreated;
+  changes: CardChange[];
+}
+
+/** Sent when the UI creates a card. `duplicateOf` is not stored on the new card. */
+export interface CardProvenance {
+  actor: CardActor;
+  origin: CardOrigin;
+  sessionId?: string;
+  toolUseId?: string;
+  toolName?: string;
+  duplicateOf?: string;
+}
+
 export const PERMISSION_MODES = [
   "default",
   "acceptEdits",
@@ -39,9 +112,16 @@ export interface Card {
   y: number;
   width: number;
   height: number;
+  /** Optional accent, `#rrggbb`. */
+  color?: string;
   sourceMessageId?: string;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Provenance. Missing on canvas files written before history existed;
+   * those load with a synthesized `created` record (`actor`/`origin`: `unknown`).
+   */
+  history?: CardHistory;
 }
 
 export interface AttachmentRef {

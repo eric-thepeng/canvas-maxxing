@@ -32,7 +32,9 @@ If `claude` is not on your PATH, the app starts in demo mode and says so. Demo m
 The left side is the conversation. The right side is the canvas.
 
 - Send a message. URLs and file paths in it become cards, without duplicates.
+- Drag the divider between the chat and the canvas to resize the chat (from 280px up to about 70% of the window). Double-click the divider to reset it to a third. The width is remembered in this browser.
 - Select text in a reply and drag the handle onto the canvas. The card keeps the markdown and remembers the message, so **Chat** on the card scrolls back to it.
+- The clock on a card opens its history: who created it, when, and a timeline of later edits. A previous version of the text can be opened from that timeline. Cards saved before history existed show up as created by unknown.
 - **Pin** on a message, code block, or HTML preview saves that block.
 - Claude can pin too, through a local MCP server (`pin_card`, `read_canvas`, `read_selection`, `update_card`). The server listens on `127.0.0.1` with a token that lasts for this launch, and it is passed with `--mcp-config`. Your `~/.claude` settings are not modified.
 - Select one or more cards. They show up as chips on the next message and are included as context.
