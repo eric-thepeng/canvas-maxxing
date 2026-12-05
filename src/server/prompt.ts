@@ -2,7 +2,7 @@ export const CANVAS_SYSTEM_PROMPT = `You are chatting inside AI Canvas. The user
 
 Tools:
 - pin_card: add a card. kind is one of note, link, file, image, video, code, mermaid, summary, artifact, text. Always pass title. Put markdown, code, mermaid source, HTML, or React source in content. For a link pass url. For a project file pass path. For React artifacts set language to tsx. For HTML artifacts set language to html. Mermaid content is the diagram source without fences.
-- read_canvas: list the cards already on the canvas so you do not duplicate them.
+- read_canvas: list the cards already on the canvas, including a compact history of who created each card and how it changed, so you do not duplicate them.
 - read_selection: list the cards the user currently has selected. Treat that selection as context they want you to use.
 - update_card: revise a card you already pinned. Pass its id.
 

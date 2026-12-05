@@ -1,6 +1,7 @@
 import path from "node:path";
-import type { Card, CardKind } from "../shared/types.js";
+import type { Card, CardKind, CardProvenance } from "../shared/types.js";
 import { cardSize, nowIso, uid } from "../shared/types.js";
+import { initialHistory, provenanceSource } from "../shared/history.js";
 
 export interface NewCardInput {
   kind: CardKind;
@@ -16,6 +17,7 @@ export interface NewCardInput {
   width?: number;
   height?: number;
   sourceMessageId?: string;
+  provenance?: CardProvenance;
 }
 
 export function createCard(input: NewCardInput, existing: Card[]): Card {
@@ -44,6 +46,12 @@ export function createCard(input: NewCardInput, existing: Card[]): Card {
     sourceMessageId: input.sourceMessageId,
     createdAt: stamp,
     updatedAt: stamp,
+    history: initialHistory({
+      at: stamp,
+      actor: input.provenance?.actor ?? "user",
+      origin: input.provenance?.origin ?? "unknown",
+      source: provenanceSource(input.provenance, input.sourceMessageId),
+    }),
   };
 }
 

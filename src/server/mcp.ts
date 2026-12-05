@@ -1,4 +1,5 @@
 import { CARD_KINDS, type Card, type CardKind } from "../shared/types.js";
+import { compactHistory } from "../shared/history.js";
 import type { Decision } from "../shared/events.js";
 
 export interface PinArgs {
@@ -153,10 +154,10 @@ async function callTool(name: string, args: Record<string, unknown>, ctx: McpCon
   }
   if (name === "read_canvas") {
     const limit = typeof args.limit === "number" ? args.limit : 100;
-    return toolText(JSON.stringify(summarize(ctx.readCanvas()).slice(0, limit), null, 2));
+    return toolText(JSON.stringify(summarize(ctx.readCanvas(), true).slice(0, limit), null, 2));
   }
   if (name === "read_selection") {
-    return toolText(JSON.stringify(summarize(ctx.readSelection()), null, 2));
+    return toolText(JSON.stringify(summarize(ctx.readSelection(), false), null, 2));
   }
   if (name === "update_card") {
     if (typeof args.id !== "string") return toolError("id is required");
@@ -188,7 +189,7 @@ async function callTool(name: string, args: Record<string, unknown>, ctx: McpCon
   return toolError(`Unknown tool ${name}`);
 }
 
-function summarize(cards: Card[]) {
+function summarize(cards: Card[], withHistory: boolean) {
   return cards.map((card) => ({
     id: card.id,
     kind: card.kind,
@@ -198,6 +199,7 @@ function summarize(cards: Card[]) {
     language: card.language,
     content: card.content?.slice(0, 4000),
     sourceMessageId: card.sourceMessageId,
+    ...(withHistory ? { history: compactHistory(card.history) } : {}),
   }));
 }
 

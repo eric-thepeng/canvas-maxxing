@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Bootstrap, CanvasFile, Card, CardKind, Session, SessionSummary, Settings } from "../shared/types";
+import type { Bootstrap, CanvasFile, Card, CardKind, CardProvenance, Session, SessionSummary, Settings } from "../shared/types";
 import { emptyCanvas } from "../shared/types";
 import type { ServerEvent } from "../shared/protocol";
 import { api, setToken } from "./lib/api";
@@ -34,9 +34,11 @@ interface Store {
   newSession: () => Promise<void>;
   openSession: (id: string) => Promise<void>;
   deleteSession: (id: string) => Promise<void>;
-  addCard: (input: Partial<Card> & { kind: CardKind; title: string }) => Promise<Card | null>;
+  addCard: (
+    input: Partial<Card> & { kind: CardKind; title: string; provenance?: CardProvenance },
+  ) => Promise<Card | null>;
   updateCard: (id: string, patch: Record<string, unknown>) => Promise<void>;
-  moveCards: (items: { id: string; x: number; y: number; width?: number; height?: number }[]) => void;
+  moveCards: (items: { id: string; x: number; y: number; width?: number; height?: number; resized?: boolean }[]) => void;
   deleteCards: (ids: string[]) => Promise<void>;
   selectCards: (ids: string[]) => void;
   replyPermission: (requestId: string, behavior: "allow" | "deny") => Promise<void>;
@@ -220,7 +222,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             : card;
         }),
       }));
-      void api("/api/cards/layout", { method: "POST", body: JSON.stringify({ items }) });
+      void api<{ cards: Card[] }>("/api/cards/layout", { method: "POST", body: JSON.stringify({ items }) })
+        .then((result) => {
+          const byId = new Map(result.cards.map((card) => [card.id, card]));
+          setCanvas((prev) => ({
+            ...prev,
+            cards: prev.cards.map((card) => {
+              const next = byId.get(card.id);
+              return next ? { ...card, history: next.history, updatedAt: next.updatedAt, color: next.color } : card;
+            }),
+          }));
+        })
+        .catch(() => {});
     },
     async deleteCards(ids) {
       setCanvas((prev) => ({ ...prev, cards: prev.cards.filter((card) => !ids.includes(card.id)) }));

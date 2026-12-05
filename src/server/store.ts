@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { CanvasFile, Session, SessionSummary, Settings } from "../shared/types.js";
+import type { CanvasFile, Card, Session, SessionSummary, Settings } from "../shared/types.js";
 import { DEFAULT_SETTINGS, emptyCanvas, nowIso, uid } from "../shared/types.js";
+import { ensureCardHistory } from "../shared/history.js";
 
 interface AssetRecord {
   file: string;
@@ -37,7 +38,7 @@ export class Store {
       if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.cards)) throw new Error("bad canvas");
       return {
         version: 1,
-        cards: parsed.cards,
+        cards: parsed.cards.filter((card): card is Card => Boolean(card) && typeof card === "object").map((card) => ensureCardHistory(card)),
         viewport: parsed.viewport ?? { x: 0, y: 0, zoom: 1 },
       };
     } catch {

@@ -1,10 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("aicanvas-theme", "dark"));
 });
+
+async function ensureDark(page: Page) {
+  const dark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
+  if (!dark) await page.getByTestId("theme-toggle").click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+}
 
 test("chat, canvas pins, attachments, and reload", async ({ page }) => {
   await page.goto("/");
@@ -62,6 +68,111 @@ test("chat, canvas pins, attachments, and reload", async ({ page }) => {
   await expect(page.getByTestId("card").filter({ hasText: "Auth flow notes" })).toBeVisible();
   await expect(page.getByText("The session token should be checked before the profile lookup.").first()).toBeVisible();
   await expect(page.getByTestId("sent-attachment").filter({ hasText: "Auth flow notes" })).toBeVisible();
+});
+
+test("resize the chat column without losing the canvas viewport", async ({ page }) => {
+  await page.goto("/");
+  const banner = page.getByTestId("claude-banner");
+  if (await banner.count()) await page.getByTestId("dismiss-banner").click();
+  await ensureDark(page);
+
+  const chat = page.locator(".chat");
+  const flow = page.locator(".react-flow");
+  const splitter = page.getByTestId("splitter");
+  const before = await chat.boundingBox();
+  const flowBefore = await flow.boundingBox();
+  expect(before).toBeTruthy();
+  expect(flowBefore).toBeTruthy();
+
+  const notes = page.locator("[data-testid='card'][data-origin='manual-note']");
+  const noteCount = await notes.count();
+  await page.getByRole("button", { name: "Note" }).click();
+  await expect(notes).toHaveCount(noteCount + 1);
+  const noteCard = notes.last();
+  await page.getByTestId("fit-view").click();
+  await page.waitForTimeout(400);
+  const viewportBefore = await page.locator(".react-flow__viewport").getAttribute("style");
+
+  const handle = await splitter.boundingBox();
+  expect(handle).toBeTruthy();
+  await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + 180);
+  await page.mouse.down();
+  await expect(splitter).toHaveClass(/is-active/);
+  await page.mouse.move(handle!.x + 240, handle!.y + 180, { steps: 10 });
+  await page.mouse.up();
+
+  const after = await chat.boundingBox();
+  const flowAfter = await flow.boundingBox();
+  expect(after!.width).toBeGreaterThan(before!.width + 120);
+  expect(flowAfter!.width).toBeLessThan(flowBefore!.width - 80);
+  expect(await page.locator(".react-flow__viewport").getAttribute("style")).toBe(viewportBefore);
+  await expect(noteCard).toBeVisible();
+
+  await page.mouse.move(8, 8);
+  const resting = await splitter.evaluate((el) => getComputedStyle(el, "::after").backgroundColor);
+  await splitter.hover();
+  const hovered = await splitter.evaluate((el) => getComputedStyle(el, "::after").backgroundColor);
+  expect(hovered).not.toBe(resting);
+
+  fs.mkdirSync(path.join("docs", "screenshots"), { recursive: true });
+  await page.screenshot({ path: "docs/screenshots/chat-resized-dark.png" });
+
+  await page.reload();
+  await expect(page.locator("[data-testid='card'][data-origin='manual-note']").last()).toBeVisible();
+  const kept = await page.locator(".chat").boundingBox();
+  expect(Math.abs(kept!.width - after!.width)).toBeLessThan(8);
+
+  await page.getByTestId("splitter").dblclick();
+  const workspace = await page.locator(".workspace").boundingBox();
+  const reset = await page.locator(".chat").boundingBox();
+  expect(Math.abs(reset!.width - workspace!.width / 3)).toBeLessThan(24);
+});
+
+test("card history shows provenance and a previous version", async ({ page }) => {
+  await page.goto("/");
+  const banner = page.getByTestId("claude-banner");
+  if (await banner.count()) await page.getByTestId("dismiss-banner").click();
+  await ensureDark(page);
+  await page.getByTestId("new-chat").click();
+
+  const notes = page.locator("[data-testid='card'][data-origin='manual-note']");
+  const noteCount = await notes.count();
+  await page.getByRole("button", { name: "Note" }).click();
+  await expect(notes).toHaveCount(noteCount + 1);
+  const noteCard = notes.last();
+  const note = noteCard.locator("textarea");
+  await note.fill("alpha draft");
+  await note.blur();
+  await page.waitForTimeout(1600);
+  await note.fill("beta draft");
+  await note.blur();
+  await noteCard.getByTestId("card-history").click();
+  const panel = page.getByTestId("history-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId("history-created")).toContainText("You");
+  await expect(panel.getByTestId("history-created")).toContainText("Manual note");
+  await expect(panel.getByTestId("history-change").filter({ hasText: "Edited content" })).toHaveCount(2);
+  await panel.getByTestId("history-previous-toggle").last().click();
+  await expect(panel.getByTestId("history-previous")).toHaveText("alpha draft");
+  await page.screenshot({ path: "docs/screenshots/card-history-previous-dark.png" });
+  await panel.getByLabel("Close history").click();
+
+  await page.getByTestId("composer").fill("Look at src/auth.ts and https://example.com/login-patterns");
+  await page.getByTestId("send").click();
+  await page.getByTestId("permission-allow").click();
+  const pinned = page.getByTestId("card").filter({ hasText: "Auth flow notes" }).last();
+  await expect(pinned).toBeVisible();
+  await expect(pinned).toHaveAttribute("data-origin", "mcp");
+  await expect(page.getByTestId("card").filter({ hasText: "example.com/login-patterns" }).first()).toHaveAttribute(
+    "data-origin",
+    "autocapture",
+  );
+  await pinned.getByTestId("card-history").click();
+  await expect(page.getByTestId("history-panel").getByTestId("history-created")).toContainText("Claude");
+  await expect(page.getByTestId("history-panel").getByTestId("history-created")).toContainText("Pinned by Claude");
+  await page.getByTestId("history-source").click();
+  await expect(page.locator("[data-message-id].flash").first()).toBeAttached();
+  await page.screenshot({ path: "docs/screenshots/card-history-dark.png" });
 });
 
 test("mobile tabs keep chat and canvas in sync", async ({ page }) => {

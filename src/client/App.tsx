@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Moon, Sun, Plus, Terminal, Trash2, ChevronDown } from "lucide-react";
 import { useStore } from "./state";
 import { MessageView, SelectionDrag } from "./components/MessageView";
@@ -7,6 +7,11 @@ import { TerminalPane } from "./components/TerminalPane";
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Textarea } from "./components/ui";
 import { uploadFile } from "./lib/api";
 import type { Settings } from "../shared/types";
+
+const CHAT_WIDTH_KEY = "aicanvas-chat-width";
+const DEFAULT_CHAT_RATIO = 1 / 3;
+const MIN_CHAT_PX = 280;
+const MAX_CHAT_RATIO = 0.7;
 
 const MODES: { id: Settings["permissionMode"]; label: string }[] = [
   { id: "default", label: "Ask" },
@@ -20,8 +25,24 @@ export function App() {
   const store = useStore();
   const [showTerminal, setShowTerminal] = useState(false);
   const [banner, setBanner] = useState(true);
-  const [width, setWidth] = useState(34);
+  const [chatWidth, setChatWidth] = useState(readChatWidth);
+  const [dragging, setDragging] = useState(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const dark = document.documentElement.classList.contains("dark");
+
+  useEffect(() => {
+    localStorage.setItem(CHAT_WIDTH_KEY, String(chatWidth));
+  }, [chatWidth]);
+
+  useEffect(() => {
+    const reclamp = () => {
+      const parent = workspaceRef.current?.getBoundingClientRect().width ?? window.innerWidth;
+      setChatWidth((current) => clampChatWidth(current, parent));
+    };
+    reclamp();
+    window.addEventListener("resize", reclamp);
+    return () => window.removeEventListener("resize", reclamp);
+  }, [store.ready]);
 
   if (store.error) {
     return (
@@ -131,24 +152,26 @@ export function App() {
           Canvas
         </button>
       </div>
-      <div className="workspace" data-tab={store.tab}>
-        <section className="chat" style={{ width: `${width}%` }}>
-          {showTerminal ? <TerminalPane dark={dark} /> : <Chat />}
-        </section>
+      <div
+        className="workspace"
+        data-tab={store.tab}
+        ref={workspaceRef}
+        style={{ "--chat-width": `${chatWidth}px` } as CSSProperties}
+      >
+        <section className="chat">{showTerminal ? <TerminalPane dark={dark} /> : <Chat />}</section>
         <div
-          className="splitter"
-          onPointerDown={(event) => {
-            const startX = event.clientX;
-            const start = width;
-            const parent = (event.currentTarget.parentElement as HTMLElement).getBoundingClientRect().width;
-            const move = (ev: PointerEvent) => setWidth(Math.min(52, Math.max(24, start + ((ev.clientX - startX) / parent) * 100)));
-            const up = () => {
-              window.removeEventListener("pointermove", move);
-              window.removeEventListener("pointerup", up);
-            };
-            window.addEventListener("pointermove", move);
-            window.addEventListener("pointerup", up);
-          }}
+          className={`splitter${dragging ? " is-active" : ""}`}
+          data-testid="splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize chat"
+          aria-valuemin={MIN_CHAT_PX}
+          aria-valuenow={Math.round(chatWidth)}
+          aria-valuemax={Math.round((workspaceRef.current?.getBoundingClientRect().width || window.innerWidth) * MAX_CHAT_RATIO)}
+          tabIndex={0}
+          onPointerDown={(event) => onSplitterDown(event, workspaceRef.current, chatWidth, setChatWidth, setDragging)}
+          onDoubleClick={() => resetChatWidth(workspaceRef.current, setChatWidth)}
+          onKeyDown={(event) => onSplitterKey(event, workspaceRef.current, setChatWidth)}
         />
         <CanvasPane ref={store.canvasRef} />
       </div>
@@ -301,6 +324,75 @@ function DeleteChat() {
       </DialogContent>
     </Dialog>
   );
+}
+
+function readChatWidth() {
+  const width = window.innerWidth;
+  try {
+    const stored = Number(localStorage.getItem(CHAT_WIDTH_KEY));
+    if (Number.isFinite(stored) && stored > 0) return clampChatWidth(stored, width);
+  } catch {
+    /* private mode */
+  }
+  return clampChatWidth(width * DEFAULT_CHAT_RATIO, width);
+}
+
+function clampChatWidth(width: number, workspaceWidth: number) {
+  const max = Math.max(MIN_CHAT_PX, workspaceWidth * MAX_CHAT_RATIO);
+  return Math.round(Math.min(max, Math.max(MIN_CHAT_PX, width)));
+}
+
+function resetChatWidth(workspace: HTMLElement | null, setChatWidth: (width: number) => void) {
+  const parent = workspace?.getBoundingClientRect().width ?? window.innerWidth;
+  setChatWidth(clampChatWidth(parent * DEFAULT_CHAT_RATIO, parent));
+}
+
+function onSplitterDown(
+  event: ReactPointerEvent<HTMLDivElement>,
+  workspace: HTMLElement | null,
+  chatWidth: number,
+  setChatWidth: (width: number) => void,
+  setDragging: (value: boolean) => void,
+) {
+  if (event.button !== 0 || !workspace) return;
+  event.preventDefault();
+  const handle = event.currentTarget;
+  handle.setPointerCapture(event.pointerId);
+  const parentWidth = workspace.getBoundingClientRect().width;
+  const startX = event.clientX;
+  setDragging(true);
+  document.body.classList.add("is-resizing");
+  const move = (ev: PointerEvent) => setChatWidth(clampChatWidth(chatWidth + ev.clientX - startX, parentWidth));
+  const end = (ev: PointerEvent) => {
+    if (handle.hasPointerCapture(ev.pointerId)) handle.releasePointerCapture(ev.pointerId);
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("pointercancel", end);
+    setDragging(false);
+    document.body.classList.remove("is-resizing");
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+
+function onSplitterKey(
+  event: ReactKeyboardEvent<HTMLDivElement>,
+  workspace: HTMLElement | null,
+  setChatWidth: (value: number | ((current: number) => number)) => void,
+) {
+  const parent = workspace?.getBoundingClientRect().width ?? window.innerWidth;
+  const step = event.shiftKey ? 48 : 16;
+  if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    setChatWidth((current) => clampChatWidth(current - step, parent));
+  } else if (event.key === "ArrowRight") {
+    event.preventDefault();
+    setChatWidth((current) => clampChatWidth(current + step, parent));
+  } else if (event.key === "Enter" || event.key === "Home") {
+    event.preventDefault();
+    setChatWidth(clampChatWidth(parent * DEFAULT_CHAT_RATIO, parent));
+  }
 }
 
 async function addFiles(list: FileList, setFiles: (value: { id: string; name: string }[] | ((current: { id: string; name: string }[]) => { id: string; name: string }[])) => void) {

@@ -71,12 +71,25 @@ describe("mcp server", () => {
     expect(text).toContain("Auth flow notes");
     expect(text.match(/example.com/g)?.length).toBe(1);
 
-    const id = JSON.parse((canvas as { result: { content: { text: string }[] } }).result.content[0].text)[0].id as string;
+    const listed = JSON.parse((canvas as { result: { content: { text: string }[] } }).result.content[0].text) as {
+      id: string;
+      title: string;
+      history?: { created?: { actor?: string; origin?: string }; changes?: { kind?: string; hasPreviousContent?: boolean }[] };
+    }[];
+    const summary = listed.find((card) => card.title === "Auth flow notes");
+    expect(summary?.history?.created).toMatchObject({ actor: "claude", origin: "mcp" });
+    const id = summary?.id as string;
     const updated = await rpc(app, headers, session, "tools/call", {
       name: "update_card",
-      arguments: { id, title: "Updated notes" },
+      arguments: { id, title: "Updated notes", content: "revised" },
     });
     expect(JSON.stringify(updated)).toContain("Updated");
+    const reread = await rpc(app, headers, session, "tools/call", { name: "read_canvas", arguments: {} });
+    const rereadText = (reread as { result: { content: { text: string }[] } }).result.content[0].text;
+    expect(rereadText).not.toContain("previousContent");
+    const after = JSON.parse(rereadText) as typeof listed;
+    const changed = after.find((card) => card.id === id);
+    expect(changed?.history?.changes?.some((change) => change.kind === "update" && change.hasPreviousContent)).toBe(true);
   });
 
   it("returns the permission-prompt contract after the UI allows it", async () => {
@@ -111,7 +124,7 @@ describe("mcp server", () => {
 });
 
 async function rpc(
-  app: { request: (input: string, init?: RequestInit) => Promise<Response> },
+  app: { request: (input: string, init?: RequestInit) => Response | Promise<Response> },
   headers: Record<string, string>,
   session: string,
   method: string,
