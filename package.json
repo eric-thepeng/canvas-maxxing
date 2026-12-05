@@ -1,6 +1,7 @@
 {
-  "name": "aicanvas",
+  "name": "canvas-maxxing",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "A local chat UI around the Claude Code CLI, beside an infinite canvas.",
   "type": "module",
   "bin": {

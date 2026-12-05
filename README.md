@@ -9,8 +9,8 @@ It does not read, store, or proxy credentials. Sign in with `claude` itself.
 You need Node 20+ and [Claude Code](https://code.claude.com/docs/en/setup) on your PATH. On a Mac, after Claude Code is installed and you have signed in once in a terminal:
 
 ```bash
-git clone <this-repo> aicanvas
-cd aicanvas
+git clone <this-repo> canvas-maxxing
+cd canvas-maxxing
 npm install
 npx aicanvas
 ```
@@ -59,3 +59,7 @@ npm run check:claude
 This environment has Claude Code 2.1.337 installed, and `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-mode default --permission-prompt-tool mcp__aicanvas__permission_prompt --mcp-config … --append-system-prompt-file …` is accepted (the process exits cleanly when stdin is closed). A multi-turn session with a logged-in account was not run, so streaming, resume, and the live permission tool were not observed against the real CLI. The UI and canvas are covered by a mock adapter that replays the same stream-json events, including an MCP `pin_card` call.
 
 The agent is behind `AgentAdapter` in `src/server/adapters/`. Claude Code is the first implementation. An Electron shell and other agents can be added there later.
+
+## License
+
+canvas-maxxing is released under the [MIT license](LICENSE). The command is still `npx aicanvas`, and project data stays in `.aicanvas/`.
