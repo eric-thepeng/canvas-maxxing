@@ -1,0 +1,11 @@
+node_modules
+dist
+.aicanvas
+e2e/workspace
+test-results
+playwright-report
+blob-report
+*.log
+.DS_Store
+.vscode
+*.tmp

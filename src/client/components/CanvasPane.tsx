@@ -1,0 +1,325 @@
+import { forwardRef, useEffect, useImperativeHandle, useState, type DragEvent } from "react";
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  ReactFlow,
+  ReactFlowProvider,
+  applyNodeChanges,
+  useNodesState,
+  useReactFlow,
+  type Node,
+  type NodeChange,
+  type NodeProps,
+} from "@xyflow/react";
+import { Maximize2, StickyNote } from "lucide-react";
+import type { Card } from "../../shared/types";
+import { excerptCard } from "../../shared/markdown";
+import { compileReactArtifact, htmlArtifact, IFRAME_SANDBOX } from "../../shared/artifact";
+import { api, assetUrl, rawUrl, uploadFile } from "../lib/api";
+import { highlight } from "../lib/highlight";
+import { useStore, type CanvasController } from "../state";
+import { Button } from "./ui";
+
+type CardData = { card: Card };
+type FlowNode = Node<CardData, "card">;
+
+const nodeTypes = { card: CardNode };
+
+export const CanvasPane = forwardRef<CanvasController>(function CanvasPane(_props, ref) {
+  return (
+    <ReactFlowProvider>
+      <CanvasInner ref={ref} />
+    </ReactFlowProvider>
+  );
+});
+
+const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, ref) {
+  const store = useStore();
+  const { screenToFlowPosition, fitView } = useReactFlow();
+  const dark = document.documentElement.classList.contains("dark");
+  const [nodes, setNodes] = useNodesState<FlowNode>(store.canvas.cards.map(toNode));
+
+  useEffect(() => {
+    setNodes((current) => {
+      const byId = new Map(current.map((node) => [node.id, node]));
+      return store.canvas.cards.map((card) => {
+        const prev = byId.get(card.id);
+        if (!prev) return toNode(card);
+        return {
+          ...prev,
+          data: { card },
+          selected: store.selectedIds.includes(card.id),
+          style: { width: card.width, height: card.height },
+          position: prev.position,
+        };
+      });
+    });
+  }, [store.canvas.cards, store.selectedIds, setNodes]);
+
+  useImperativeHandle(ref, () => ({
+    dropExcerpt(clientX, clientY, excerpt) {
+      const el = document.elementFromPoint(clientX, clientY);
+      if (!el?.closest("[data-testid='canvas-drop']")) return false;
+      const pos = screenToFlowPosition({ x: clientX, y: clientY });
+      const card = excerptCard(excerpt.markdown);
+      void store.addCard({ ...card, sourceMessageId: excerpt.messageId, x: pos.x, y: pos.y });
+      return true;
+    },
+    clearSelection() {
+      setNodes((current) => current.map((node) => ({ ...node, selected: false })));
+    },
+    deselect(id) {
+      setNodes((current) => current.map((node) => (node.id === id ? { ...node, selected: false } : node)));
+    },
+  }));
+
+  const onChange = (changes: NodeChange<FlowNode>[]) => {
+    setNodes((current) => {
+      const next = applyNodeChanges(changes, current);
+      const settled = changes.some(
+        (change) =>
+          (change.type === "position" && change.dragging === false) ||
+          (change.type === "dimensions" && change.resizing === false),
+      );
+      if (settled) {
+        const items = next.map((node) => ({
+          id: node.id,
+          x: node.position.x,
+          y: node.position.y,
+          width: typeof node.style?.width === "number" ? node.style.width : node.measured?.width,
+          height: typeof node.style?.height === "number" ? node.style.height : node.measured?.height,
+        }));
+        queueMicrotask(() => store.moveCards(items));
+      }
+      return next;
+    });
+  };
+
+  const onDrop = async (event: DragEvent) => {
+    event.preventDefault();
+    const pos = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    const custom = event.dataTransfer.getData("application/x-aicanvas");
+    if (custom) {
+      const payload = JSON.parse(custom) as { markdown: string; messageId?: string };
+      const card = excerptCard(payload.markdown);
+      await store.addCard({ ...card, sourceMessageId: payload.messageId, x: pos.x, y: pos.y });
+      return;
+    }
+    const files = [...event.dataTransfer.files];
+    if (files.length) {
+      for (const file of files) {
+        const uploaded = await uploadFile(file);
+        const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("image/") ? "image" : "file";
+        await store.addCard({ kind, title: file.name, assetId: uploaded.asset.id, mime: uploaded.asset.mime, x: pos.x, y: pos.y });
+      }
+      return;
+    }
+    const text = (event.dataTransfer.getData("text/uri-list") || event.dataTransfer.getData("text/plain")).trim();
+    if (!text) return;
+    const first = text.split(/\s+/)[0] || text;
+    if (/^https?:\/\//i.test(first)) {
+      await store.addCard({ kind: "link", title: prettyUrl(first), url: first, content: first, x: pos.x, y: pos.y });
+    } else {
+      await store.addCard({ kind: "note", title: "Note", content: text, x: pos.x, y: pos.y });
+    }
+  };
+
+  return (
+    <div
+      className="canvas-wrap"
+      data-testid="canvas-drop"
+      onDragOver={(event) => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }}
+      onDrop={(event) => void onDrop(event)}
+    >
+      <div className="canvas-toolbar">
+        <Button
+          variant="outline"
+          onClick={() => {
+            const pane = document.querySelector(".react-flow")?.getBoundingClientRect();
+            const pos = pane
+              ? screenToFlowPosition({ x: pane.left + pane.width / 2 - 80, y: pane.top + 120 })
+              : { x: 80, y: 80 };
+            void store.addCard({ kind: "note", title: "Note", content: "", x: pos.x, y: pos.y });
+          }}
+        >
+          <StickyNote size={14} /> Note
+        </Button>
+        <Button variant="outline" data-testid="fit-view" onClick={() => void fitView({ padding: 0.18, duration: 250 })}>
+          <Maximize2 size={14} /> Fit
+        </Button>
+      </div>
+      {store.canvas.cards.length === 0 && (
+        <div className="canvas-empty">
+          <p>Drop a file, a link, or a note. Drag a sentence out of the chat, or pin it.</p>
+        </div>
+      )}
+      <ReactFlow
+        nodes={nodes}
+        edges={[]}
+        onNodesChange={onChange}
+        nodeTypes={nodeTypes}
+        onSelectionChange={({ nodes: selected }) => {
+          if (selected.length === 0) return;
+          const ids = selected.map((node) => node.id);
+          const same =
+            ids.length === store.selectedIds.length && ids.every((id, index) => id === store.selectedIds[index]);
+          if (!same) store.selectCards(ids);
+        }}
+        onMoveEnd={(_, viewport) => {
+          void api("/api/viewport", { method: "POST", body: JSON.stringify(viewport) }).catch(() => {});
+        }}
+        defaultViewport={store.canvas.viewport}
+        colorMode={dark ? "dark" : "light"}
+        panOnScroll
+        zoomOnScroll={false}
+        zoomOnPinch
+        multiSelectionKeyCode="Shift"
+        selectionKeyCode={null}
+        selectionOnDrag={false}
+        nodesConnectable={false}
+        deleteKeyCode={null}
+        proOptions={{ hideAttribution: false }}
+        minZoom={0.2}
+        maxZoom={2}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color={dark ? "#3a342f" : "#d5cdc3"} />
+        <Controls showInteractive={false} />
+      </ReactFlow>
+    </div>
+  );
+});
+
+function CardNode({ data, selected }: NodeProps<FlowNode>) {
+  const store = useStore();
+  const card = data.card;
+  return (
+    <article className={`card ${selected ? "is-selected" : ""}`} data-testid="card" data-kind={card.kind}>
+      <header>
+        <span className="kind">{card.kind}</span>
+        <strong>{card.title}</strong>
+        <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+          {card.sourceMessageId && (
+            <button className="tiny" data-testid="jump-source" onPointerDown={(event) => event.stopPropagation()} onClick={() => jump(card.sourceMessageId || "")}>
+              Chat
+            </button>
+          )}
+          <button className="tiny" aria-label="Remove card" onPointerDown={(event) => event.stopPropagation()} onClick={() => void store.deleteCards([card.id])}>
+            Remove
+          </button>
+        </span>
+      </header>
+      <div className={`card-body nowheel ${card.kind === "image" || card.kind === "video" ? "media" : ""}`}>
+        <CardBody card={card} onChange={(content) => void store.updateCard(card.id, { content })} />
+      </div>
+    </article>
+  );
+}
+
+function CardBody({ card, onChange }: { card: Card; onChange: (content: string) => void }) {
+  if (card.kind === "note") {
+    return (
+      <textarea
+        className="note-edit nodrag nopan nowheel"
+        value={card.content || ""}
+        placeholder="Write something worth keeping."
+        onChange={(event) => onChange(event.target.value)}
+      />
+    );
+  }
+  if (card.kind === "link" && card.url) {
+    return (
+      <a href={card.url} target="_blank" rel="noreferrer">
+        {card.url}
+      </a>
+    );
+  }
+  if ((card.kind === "image" || card.kind === "video") && card.assetId) {
+    return card.kind === "video" ? <video src={assetUrl(card.assetId)} controls /> : <img src={assetUrl(card.assetId)} alt={card.title} />;
+  }
+  if (card.kind === "file") {
+    const preview = card.path && /\.(png|jpe?g|gif|webp|svg)$/i.test(card.path) ? rawUrl(card.path) : "";
+    return (
+      <div>
+        {preview && <img src={preview} alt="" />}
+        <div className="path">{card.path}</div>
+      </div>
+    );
+  }
+  if (card.kind === "code") {
+    return (
+      <pre>
+        <code dangerouslySetInnerHTML={{ __html: highlight(card.content || "", card.language) }} />
+      </pre>
+    );
+  }
+  if (card.kind === "mermaid") return <MermaidBlock source={card.content || ""} />;
+  if (card.kind === "artifact") return <Artifact card={card} />;
+  return <div className="prose">{card.content}</div>;
+}
+
+function Artifact({ card }: { card: Card }) {
+  let src = "";
+  let error = "";
+  try {
+    const language = card.language || "";
+    src =
+      language === "tsx" || language === "jsx" || language === "react"
+        ? compileReactArtifact(card.content || "")
+        : htmlArtifact(card.content || "");
+  } catch (err) {
+    error = err instanceof Error ? err.message : "Could not render";
+  }
+  if (error) return <pre>{error}</pre>;
+  return <iframe title={card.title} sandbox={IFRAME_SANDBOX} srcDoc={src} className="artifact-frame tall" />;
+}
+
+function MermaidBlock({ source }: { source: string }) {
+  const [svg, setSvg] = useState("");
+  useEffect(() => {
+    let cancel = false;
+    const dark = document.documentElement.classList.contains("dark");
+    void import("mermaid").then(async ({ default: mermaid }) => {
+      try {
+        mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "neutral" });
+        const rendered = await mermaid.render(`c${Math.random().toString(36).slice(2)}`, source);
+        if (!cancel) setSvg(rendered.svg);
+      } catch {
+        if (!cancel) setSvg("");
+      }
+    });
+    return () => {
+      cancel = true;
+    };
+  }, [source]);
+  if (!svg) return <pre>{source}</pre>;
+  return <div className="mermaid-svg" dangerouslySetInnerHTML={{ __html: svg }} />;
+}
+
+function toNode(card: Card): FlowNode {
+  return {
+    id: card.id,
+    type: "card",
+    position: { x: card.x, y: card.y },
+    data: { card },
+    style: { width: card.width, height: card.height },
+  };
+}
+
+function prettyUrl(url: string) {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.hostname}${parsed.pathname === "/" ? "" : parsed.pathname}`.slice(0, 80);
+  } catch {
+    return url.slice(0, 80);
+  }
+}
+
+function jump(id: string) {
+  const node = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+  node?.scrollIntoView({ behavior: "smooth", block: "center" });
+  node?.classList.add("flash");
+}

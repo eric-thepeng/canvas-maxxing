@@ -1,0 +1,65 @@
+{
+  "name": "aicanvas",
+  "version": "0.1.0",
+  "description": "A local chat UI around the Claude Code CLI, beside an infinite canvas.",
+  "type": "module",
+  "bin": {
+    "aicanvas": "./bin/aicanvas.js"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n web,api -c cyan,magenta \"vite --host 127.0.0.1 --port 4317\" \"tsx src/server/cli.ts --port 4318 --dev --ui http://127.0.0.1:4317\"",
+    "build": "vite build",
+    "start": "tsx src/server/cli.ts",
+    "test": "vitest run",
+    "test:e2e": "vite build && playwright test",
+    "check:claude": "tsx scripts/check-claude.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@fontsource-variable/outfit": "^5.2.8",
+    "@fontsource/ibm-plex-mono": "^5.2.7",
+    "@fontsource/newsreader": "^5.2.10",
+    "@hono/node-server": "^2.1.6",
+    "@hono/node-ws": "^1.2.0",
+    "@radix-ui/react-dialog": "^1.1.15",
+    "@radix-ui/react-dropdown-menu": "^2.1.16",
+    "@radix-ui/react-separator": "^1.1.8",
+    "@radix-ui/react-slot": "^1.2.4",
+    "@radix-ui/react-tooltip": "^1.2.8",
+    "@tailwindcss/vite": "^4.1.17",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^5.1.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "@xyflow/react": "^12.10.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "highlight.js": "^11.11.1",
+    "hono": "^4.10.7",
+    "lucide-react": "^0.555.0",
+    "mermaid": "^11.12.2",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "sucrase": "^3.35.1",
+    "tailwind-merge": "^3.4.0",
+    "tailwindcss": "^4.1.17",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.6",
+    "ws": "^8.23.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "concurrently": "^9.2.1",
+    "vitest": "^3.2.4"
+  }
+}
