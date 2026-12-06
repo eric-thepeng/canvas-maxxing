@@ -1,8 +1,20 @@
-import { createContext, forwardRef, useContext, useEffect, useImperativeHandle, useRef, useState, type DragEvent } from "react";
+import {
+  createContext,
+  forwardRef,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+} from "react";
 import {
   Background,
   BackgroundVariant,
   Controls,
+  NodeResizeControl,
   NodeResizer,
   ReactFlow,
   ReactFlowProvider,
@@ -13,11 +25,13 @@ import {
   type NodeChange,
   type NodeProps,
 } from "@xyflow/react";
-import { History, Maximize2, StickyNote } from "lucide-react";
+import { ExternalLink, History, Maximize2, Minimize2, Trash2, Type } from "lucide-react";
 import type { Card, CardOrigin } from "../../shared/types";
+import { FILE_COMPACT_SIZE, FILE_EXPANDED_SIZE, isFileExpanded } from "../../shared/types";
+import { FileIcon, FilePreview, fileCategory, fileLabel, fileName, fileSource } from "./FileCard";
 import { excerptCard } from "../../shared/markdown";
 import { compileReactArtifact, htmlArtifact, IFRAME_SANDBOX } from "../../shared/artifact";
-import { api, assetUrl, rawUrl, uploadFile } from "../lib/api";
+import { api, assetUrl, uploadFile } from "../lib/api";
 import { highlight } from "../lib/highlight";
 import { useStore, type CanvasController } from "../state";
 import { Button } from "./ui";
@@ -83,8 +97,11 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
           ...prev,
           data: { card },
           selected: store.selectedIds.includes(card.id),
-          style: { width: card.width, height: card.height },
+          style: nodeStyle(card),
           position: prev.position,
+          width: card.width,
+          // Text boxes grow with their text, so never pin a height on them.
+          height: card.kind === "textbox" ? undefined : card.height,
         };
       });
     });
@@ -159,9 +176,8 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
     if (files.length) {
       for (const file of files) {
         const uploaded = await uploadFile(file);
-        const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("image/") ? "image" : "file";
         await store.addCard({
-          kind,
+          kind: "file",
           title: file.name,
           assetId: uploaded.asset.id,
           mime: uploaded.asset.mime,
@@ -217,22 +233,24 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
       <div className="canvas-toolbar">
         <Button
           variant="outline"
-          onClick={() => {
+          data-testid="add-text"
+          onClick={async () => {
             const pane = document.querySelector(".react-flow")?.getBoundingClientRect();
             const pos = pane
-              ? screenToFlowPosition({ x: pane.left + pane.width / 2 - 80, y: pane.top + 120 })
+              ? screenToFlowPosition({ x: pane.left + pane.width / 2 - 120, y: pane.top + 120 })
               : { x: 80, y: 80 };
-            void store.addCard({
-              kind: "note",
-              title: "Note",
+            const card = await store.addCard({
+              kind: "textbox",
+              title: "Text",
               content: "",
               x: pos.x,
               y: pos.y,
               provenance: userProvenance("manual-note", store.session?.id),
             });
+            if (card) focusTextBox(card.id);
           }}
         >
-          <StickyNote size={14} /> Note
+          <Type size={14} /> Add text
         </Button>
         <Button variant="outline" data-testid="fit-view" onClick={() => void fitView({ padding: 0.18, duration: 250 })}>
           <Maximize2 size={14} /> Fit
@@ -282,11 +300,19 @@ const CanvasInner = forwardRef<CanvasController>(function CanvasInner(_props, re
   );
 });
 
-function CardNode({ data, selected }: NodeProps<FlowNode>) {
+function CardNode(props: NodeProps<FlowNode>) {
+  const kind = props.data.card.kind;
+  if (kind === "file") return <FileCardNode {...props} />;
+  if (kind === "textbox") return <TextBoxNode {...props} />;
+  return <FramedCardNode {...props} />;
+}
+
+function FramedCardNode({ data, selected }: NodeProps<FlowNode>) {
   const store = useStore();
   const openHistory = useContext(OpenHistory);
   const card = data.card;
   const tint = card.color && /^#[0-9a-fA-F]{6}$/.test(card.color) ? card.color : "";
+  const bodyClass = card.kind === "image" || card.kind === "video" ? "media" : card.kind === "note" ? "fill" : "";
   return (
     <article
       className={`card ${selected ? "is-selected" : ""}`}
@@ -295,47 +321,204 @@ function CardNode({ data, selected }: NodeProps<FlowNode>) {
       data-origin={card.history?.created.origin ?? "unknown"}
       style={tint ? { boxShadow: `inset 4px 0 0 ${tint}${selected ? ", 0 0 0 2px var(--accent)" : ""}` } : undefined}
     >
-      <NodeResizer
-        isVisible={Boolean(selected)}
-        minWidth={200}
-        minHeight={120}
-        color="var(--accent)"
-        lineClassName="card-resize-line"
-        handleClassName="card-resize-handle"
-      />
+      <CardResizer visible={Boolean(selected)} />
       <header>
         <span className="kind">{card.kind}</span>
         <strong>{card.title}</strong>
-        <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-          <button
-            className="tiny icon-tiny nodrag nopan"
-            data-testid="card-history"
-            aria-label="Card history"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => openHistory(card.id)}
-          >
-            <History size={13} />
-          </button>
+        <span className="card-header-actions">
+          <HistoryButton id={card.id} onOpen={openHistory} />
           {card.sourceMessageId && (
-            <button className="tiny nodrag nopan" data-testid="jump-source" onPointerDown={(event) => event.stopPropagation()} onClick={() => jump(card.sourceMessageId || "")}>
+            <button className="tiny nodrag nopan" data-testid="jump-source" onPointerDown={stop} onClick={() => jump(card.sourceMessageId || "")}>
               Chat
             </button>
           )}
-          <button className="tiny nodrag nopan" aria-label="Remove card" onPointerDown={(event) => event.stopPropagation()} onClick={() => void store.deleteCards([card.id])}>
+          <button className="tiny nodrag nopan" aria-label="Remove card" onPointerDown={stop} onClick={() => void store.deleteCards([card.id])}>
             Remove
           </button>
         </span>
       </header>
-      <div className={`card-body nowheel ${card.kind === "image" || card.kind === "video" ? "media" : ""}`}>
+      <div className={`card-body nowheel ${bodyClass}`}>
         <CardBody card={card} onChange={(content) => void store.updateCard(card.id, { content })} />
       </div>
     </article>
   );
 }
 
+/** A dropped or pinned file: a compact chip with its name and type, expandable to an inline preview. */
+function FileCardNode({ data, selected }: NodeProps<FlowNode>) {
+  const store = useStore();
+  const openHistory = useContext(OpenHistory);
+  const card = data.card;
+  const name = fileName(card);
+  const category = fileCategory(card.mime, card.path || name);
+  const expanded = isFileExpanded(card);
+  const src = fileSource(card);
+  const setExpanded = (open: boolean) => void store.updateCard(card.id, open ? FILE_EXPANDED_SIZE : FILE_COMPACT_SIZE);
+  const remove = () => void store.deleteCards([card.id]);
+
+  if (!expanded) {
+    return (
+      <article
+        className={`file-chip ${selected ? "is-selected" : ""}`}
+        data-testid="card"
+        data-kind="file"
+        data-expanded="false"
+        data-origin={card.history?.created.origin ?? "unknown"}
+        title={card.path || name}
+        onDoubleClick={() => setExpanded(true)}
+      >
+        <FileIcon category={category} />
+        <div className="file-meta">
+          <strong>{name}</strong>
+          <span>{fileLabel(category, name)}</span>
+        </div>
+        <HoverActions>
+          <button className="icon-btn nodrag nopan" data-testid="file-expand" aria-label="Expand preview" title="Expand preview" onPointerDown={stop} onClick={() => setExpanded(true)}>
+            <Maximize2 size={13} />
+          </button>
+          <HistoryButton id={card.id} onOpen={openHistory} className="icon-btn" />
+          <button className="icon-btn nodrag nopan" aria-label="Remove card" title="Remove" onPointerDown={stop} onClick={remove}>
+            <Trash2 size={13} />
+          </button>
+        </HoverActions>
+      </article>
+    );
+  }
+
+  return (
+    <article
+      className={`card file-card ${selected ? "is-selected" : ""}`}
+      data-testid="card"
+      data-kind="file"
+      data-expanded="true"
+      data-origin={card.history?.created.origin ?? "unknown"}
+    >
+      <CardResizer visible={Boolean(selected)} minWidth={280} minHeight={180} />
+      <header>
+        <FileIcon category={category} size={16} />
+        <strong title={card.path || name}>{name}</strong>
+        <span className="card-header-actions">
+          {src && (
+            <a className="icon-btn nodrag nopan" href={src} target="_blank" rel="noreferrer" aria-label="Open in new tab" title="Open in new tab" onPointerDown={stop}>
+              <ExternalLink size={13} />
+            </a>
+          )}
+          <button className="icon-btn nodrag nopan" data-testid="file-collapse" aria-label="Collapse preview" title="Collapse" onPointerDown={stop} onClick={() => setExpanded(false)}>
+            <Minimize2 size={13} />
+          </button>
+          <HistoryButton id={card.id} onOpen={openHistory} className="icon-btn" />
+          <button className="icon-btn nodrag nopan" aria-label="Remove card" title="Remove" onPointerDown={stop} onClick={remove}>
+            <Trash2 size={13} />
+          </button>
+        </span>
+      </header>
+      <div className={`card-body nowheel file-preview ${category === "code" || category === "text" ? "" : "media"}`}>
+        <FilePreview card={card} category={category} />
+      </div>
+    </article>
+  );
+}
+
+/** Free text placed straight on the canvas. Click to select and drag, double-click (or type right after adding) to edit. */
+function TextBoxNode({ data, selected }: NodeProps<FlowNode>) {
+  const store = useStore();
+  const openHistory = useContext(OpenHistory);
+  const card = data.card;
+  const [editing, setEditing] = useState(false);
+  return (
+    <div
+      className={`textbox ${selected ? "is-selected" : ""} ${editing ? "is-editing" : ""}`}
+      data-testid="card"
+      data-kind="textbox"
+      data-origin={card.history?.created.origin ?? "unknown"}
+      onDoubleClick={(event) => {
+        event.currentTarget.querySelector("textarea")?.focus();
+      }}
+    >
+      {selected && (
+        <NodeResizeControl
+          position="right"
+          resizeDirection="horizontal"
+          minWidth={80}
+          className="textbox-resize nodrag"
+        />
+      )}
+      <HoverActions>
+        <HistoryButton id={card.id} onOpen={openHistory} className="icon-btn" />
+        <button className="icon-btn nodrag nopan" aria-label="Remove text" title="Remove" onPointerDown={stop} onClick={() => void store.deleteCards([card.id])}>
+          <Trash2 size={13} />
+        </button>
+      </HoverActions>
+      <TextEditor
+        value={card.content || ""}
+        className={`textbox-edit nowheel ${editing ? "nodrag nopan" : ""}`}
+        placeholder="Type something"
+        autoGrow
+        onFocus={() => setEditing(true)}
+        onBlur={() => setEditing(false)}
+        onCommit={(content) => void store.updateCard(card.id, { content })}
+      />
+    </div>
+  );
+}
+
+function CardResizer({ visible, minWidth = 200, minHeight = 120 }: { visible: boolean; minWidth?: number; minHeight?: number }) {
+  return (
+    <NodeResizer
+      isVisible={visible}
+      minWidth={minWidth}
+      minHeight={minHeight}
+      color="var(--accent)"
+      lineClassName="card-resize-line"
+      handleClassName="card-resize-handle"
+    />
+  );
+}
+
+function HoverActions({ children }: { children: ReactNode }) {
+  return <div className="hover-actions nodrag nopan">{children}</div>;
+}
+
+function HistoryButton({ id, onOpen, className = "tiny icon-tiny" }: { id: string; onOpen: (id: string) => void; className?: string }) {
+  return (
+    <button
+      className={`${className} nodrag nopan`}
+      data-testid="card-history"
+      aria-label="Card history"
+      title="History"
+      onPointerDown={stop}
+      onClick={() => onOpen(id)}
+    >
+      <History size={13} />
+    </button>
+  );
+}
+
+function stop(event: { stopPropagation: () => void }) {
+  event.stopPropagation();
+}
+
+function focusTextBox(id: string) {
+  // The node mounts after the next render; poll briefly for it.
+  let tries = 0;
+  const attempt = () => {
+    const area = document.querySelector<HTMLTextAreaElement>(`.react-flow__node[data-id="${CSS.escape(id)}"] textarea`);
+    if (area) area.focus();
+    else if (tries++ < 20) window.setTimeout(attempt, 25);
+  };
+  window.setTimeout(attempt, 0);
+}
+
 function CardBody({ card, onChange }: { card: Card; onChange: (content: string) => void }) {
   if (card.kind === "note") {
-    return <NoteEditor value={card.content || ""} onCommit={onChange} />;
+    return (
+      <TextEditor
+        value={card.content || ""}
+        className="note-edit nodrag nopan nowheel"
+        placeholder="Write something worth keeping."
+        onCommit={onChange}
+      />
+    );
   }
   if (card.kind === "link" && card.url) {
     return (
@@ -346,15 +529,6 @@ function CardBody({ card, onChange }: { card: Card; onChange: (content: string) 
   }
   if ((card.kind === "image" || card.kind === "video") && card.assetId) {
     return card.kind === "video" ? <video src={assetUrl(card.assetId)} controls /> : <img src={assetUrl(card.assetId)} alt={card.title} />;
-  }
-  if (card.kind === "file") {
-    const preview = card.path && /\.(png|jpe?g|gif|webp|svg)$/i.test(card.path) ? rawUrl(card.path) : "";
-    return (
-      <div>
-        {preview && <img src={preview} alt="" />}
-        <div className="path">{card.path}</div>
-      </div>
-    );
   }
   if (card.kind === "code") {
     return (
@@ -406,7 +580,23 @@ function MermaidBlock({ source }: { source: string }) {
   return <div className="mermaid-svg" dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
-function NoteEditor({ value, onCommit }: { value: string; onCommit: (content: string) => void }) {
+function TextEditor({
+  value,
+  onCommit,
+  className,
+  placeholder,
+  autoGrow = false,
+  onFocus,
+  onBlur,
+}: {
+  value: string;
+  onCommit: (content: string) => void;
+  className: string;
+  placeholder: string;
+  autoGrow?: boolean;
+  onFocus?: () => void;
+  onBlur?: () => void;
+}) {
   const [draft, setDraft] = useState(value);
   const committed = useRef(value);
   const onCommitRef = useRef(onCommit);
@@ -431,14 +621,24 @@ function NoteEditor({ value, onCommit }: { value: string; onCommit: (content: st
     return () => window.clearTimeout(timer);
   }, [draft]);
 
+  useLayoutEffect(() => {
+    const area = areaRef.current;
+    if (!autoGrow || !area) return;
+    area.style.height = "auto";
+    area.style.height = `${area.scrollHeight}px`;
+  }, [draft, autoGrow]);
+
   return (
     <textarea
       ref={areaRef}
-      className="note-edit nodrag nopan nowheel"
+      className={className}
       value={draft}
-      placeholder="Write something worth keeping."
+      rows={autoGrow ? 1 : undefined}
+      placeholder={placeholder}
       onChange={(event) => setDraft(event.target.value)}
+      onFocus={onFocus}
       onBlur={() => {
+        onBlur?.();
         if (draft === committed.current) return;
         committed.current = draft;
         onCommitRef.current(draft);
@@ -469,8 +669,12 @@ function toNode(card: Card): FlowNode {
     type: "card",
     position: { x: card.x, y: card.y },
     data: { card },
-    style: { width: card.width, height: card.height },
+    style: nodeStyle(card),
   };
+}
+
+function nodeStyle(card: Card) {
+  return card.kind === "textbox" ? { width: card.width } : { width: card.width, height: card.height };
 }
 
 function prettyUrl(url: string) {

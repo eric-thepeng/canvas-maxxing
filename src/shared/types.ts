@@ -9,6 +9,7 @@ export const CARD_KINDS = [
   "summary",
   "artifact",
   "text",
+  "textbox",
 ] as const;
 
 export type CardKind = (typeof CARD_KINDS)[number];
@@ -250,7 +251,7 @@ export function cardSize(kind: CardKind): { width: number; height: number } {
     case "link":
       return { width: 300, height: 148 };
     case "file":
-      return { width: 320, height: 132 };
+      return { ...FILE_COMPACT_SIZE };
     case "image":
       return { width: 320, height: 260 };
     case "video":
@@ -265,7 +266,17 @@ export function cardSize(kind: CardKind): { width: number; height: number } {
       return { width: 460, height: 380 };
     case "text":
       return { width: 340, height: 200 };
+    case "textbox":
+      return { width: 240, height: 44 };
   }
+}
+
+/** A file card shows as a compact chip until expanded to preview the file. */
+export const FILE_COMPACT_SIZE = { width: 260, height: 64 } as const;
+export const FILE_EXPANDED_SIZE = { width: 520, height: 460 } as const;
+
+export function isFileExpanded(card: Pick<Card, "kind" | "height">): boolean {
+  return card.kind === "file" && card.height > 120;
 }
 
 export function uid(prefix: string): string {

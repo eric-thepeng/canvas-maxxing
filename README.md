@@ -38,7 +38,7 @@ The left side is the conversation. The right side is the canvas.
 - **Pin** on a message, code block, or HTML preview saves that block.
 - Claude can pin too, through a local MCP server (`pin_card`, `read_canvas`, `read_selection`, `update_card`). The server listens on `127.0.0.1` with a token that lasts for this launch, and it is passed with `--mcp-config`. Your `~/.claude` settings are not modified.
 - Select one or more cards. They show up as chips on the next message and are included as context.
-- Drop a file, link, or note straight onto the canvas. **Note** creates a scratch card.
+- Drop a file, link, or note straight onto the canvas. **Add text** drops a text box you can type into. Dropped files show as a compact chip with a type icon; hover and expand to preview them in place.
 - Files Claude writes or edits with Write/Edit become file cards.
 - HTML and React blocks render in an iframe sandboxed with `allow-scripts` only. Local files are served by the token-checked server.
 - Permission prompts show Allow / Deny. The mode picker (Ask, Accept edits, Plan, Don't ask, Bypass) is sent as `--permission-mode`. Ask mode points `--permission-prompt-tool` at `mcp__aicanvas__permission_prompt`.
