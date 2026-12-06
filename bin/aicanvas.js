@@ -15,7 +15,10 @@ if (!existsSync(index)) {
 }
 
 const cli = path.join(root, "src/server/cli.ts");
-const child = spawnSync(process.execPath, ["--import", "tsx", cli, ...process.argv.slice(2)], {
+// Resolve tsx from this package, not from the user's project (cwd), so `aicanvas`
+// works in directories that don't have tsx installed.
+const tsx = import.meta.resolve("tsx");
+const child = spawnSync(process.execPath, ["--import", tsx, cli, ...process.argv.slice(2)], {
   cwd: process.cwd(),
   stdio: "inherit",
 });
