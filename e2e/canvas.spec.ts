@@ -86,7 +86,7 @@ test("resize the chat column without losing the canvas viewport", async ({ page 
 
   const notes = page.locator("[data-testid='card'][data-origin='manual-note']");
   const noteCount = await notes.count();
-  await page.getByRole("button", { name: "Note" }).click();
+  await page.getByTestId("add-text").click();
   await expect(notes).toHaveCount(noteCount + 1);
   const noteCard = notes.last();
   await page.getByTestId("fit-view").click();
@@ -137,7 +137,7 @@ test("card history shows provenance and a previous version", async ({ page }) =>
 
   const notes = page.locator("[data-testid='card'][data-origin='manual-note']");
   const noteCount = await notes.count();
-  await page.getByRole("button", { name: "Note" }).click();
+  await page.getByTestId("add-text").click();
   await expect(notes).toHaveCount(noteCount + 1);
   const noteCard = notes.last();
   const note = noteCard.locator("textarea");
@@ -146,6 +146,7 @@ test("card history shows provenance and a previous version", async ({ page }) =>
   await page.waitForTimeout(1600);
   await note.fill("beta draft");
   await note.blur();
+  await noteCard.hover();
   await noteCard.getByTestId("card-history").click();
   const panel = page.getByTestId("history-panel");
   await expect(panel).toBeVisible();
@@ -189,4 +190,79 @@ test("mobile tabs keep chat and canvas in sync", async ({ page }) => {
   await expect(page.getByTestId("card").filter({ hasText: "Auth flow notes" }).first()).toBeVisible();
   await page.getByRole("tab", { name: "Chat" }).click();
   await expect(page.getByTestId("composer")).toBeVisible();
+});
+
+test("dropped files show as a chip and expand to an inline preview", async ({ page }) => {
+  await page.goto("/");
+  const banner = page.getByTestId("claude-banner");
+  if (await banner.count()) await page.getByTestId("dismiss-banner").click();
+
+  await page.evaluate(() => {
+    const drop = document.querySelector("[data-testid='canvas-drop']")!;
+    const box = drop.getBoundingClientRect();
+    const data = new DataTransfer();
+    data.items.add(new File(["# hello preview\n"], "notes.md", { type: "text/markdown" }));
+    drop.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data, clientX: box.left + 300, clientY: box.top + 300 }),
+    );
+  });
+
+  const chip = page.locator("[data-testid='card'][data-kind='file']").filter({ hasText: "notes.md" }).last();
+  await expect(chip).toHaveAttribute("data-expanded", "false");
+  await expect(chip).toContainText("MD text");
+  await expect(chip).not.toContainText("hello preview");
+
+  await chip.hover();
+  await chip.getByTestId("file-expand").click();
+  const card = page.locator("[data-testid='card'][data-kind='file'][data-expanded='true']").filter({ hasText: "notes.md" });
+  await expect(card).toContainText("hello preview");
+
+  await card.getByTestId("file-collapse").click();
+  await expect(chip).toHaveAttribute("data-expanded", "false");
+});
+
+test("add text puts a frameless, auto-growing text box on the canvas", async ({ page }) => {
+  await page.goto("/");
+  const banner = page.getByTestId("claude-banner");
+  if (await banner.count()) await page.getByTestId("dismiss-banner").click();
+
+  const boxes = page.locator("[data-testid='card'][data-kind='textbox']");
+  const before = await boxes.count();
+  await page.getByTestId("add-text").click();
+  await expect(boxes).toHaveCount(before + 1);
+  const box = boxes.last();
+  const area = box.locator("textarea");
+  await expect(area).toBeFocused();
+  const startHeight = (await box.boundingBox())!.height;
+  await page.keyboard.type("First line");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Third line");
+  await expect.poll(async () => (await box.boundingBox())!.height).toBeGreaterThan(startHeight + 20);
+  await area.blur();
+  await page.waitForTimeout(600);
+
+  await page.reload();
+  await expect(page.locator("[data-kind='textbox'] textarea").last()).toHaveValue(/First line[\s\S]*Third line/);
+});
+
+test("cards only show a scrollbar when their content overflows", async ({ page }) => {
+  await page.goto("/");
+  const banner = page.getByTestId("claude-banner");
+  if (await banner.count()) await page.getByTestId("dismiss-banner").click();
+  await page.getByTestId("add-text").click();
+
+  const extra = await page.evaluate(() => {
+    const overflowing = (el: Element) => {
+      const style = getComputedStyle(el);
+      const scrolls = /(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1;
+      return scrolls || style.overflowY === "scroll";
+    };
+    return [...document.querySelectorAll("[data-testid='card']")].map((card) => {
+      const scrollers = [card, ...card.querySelectorAll("*")].filter(overflowing);
+      return scrollers.length;
+    });
+  });
+  // No card ever has two nested scrollers.
+  expect(Math.max(0, ...extra)).toBeLessThanOrEqual(1);
 });

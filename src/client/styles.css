@@ -409,11 +409,27 @@ body.is-resizing .react-flow {
   font-size: 10px;
   color: var(--muted);
 }
-.card-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; font-size: 14px; }
+/*
+ * One scroller per card at most, and only when the content really overflows.
+ * Bodies that host their own scroller (a textarea, an iframe) don't scroll themselves.
+ */
+.card-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  font-size: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.card-body.fill { overflow: hidden; display: flex; }
 .card-body pre {
   margin: 0;
   padding: 8px;
-  overflow: auto;
+  /* Let the card body be the only scroller; the dark block grows to fit. */
+  overflow: visible;
+  width: max-content;
+  min-width: 100%;
   border-radius: 8px;
   background: #1c1917;
   color: #f6f1ea;
@@ -421,18 +437,153 @@ body.is-resizing .react-flow {
   font-size: 12px;
   line-height: 1.45;
 }
-.card-body.media { padding: 0; }
+.card-body.media { padding: 0; overflow: hidden; }
 .card-body img, .card-body video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .note-edit {
+  display: block;
+  flex: 1;
   width: 100%;
   height: 100%;
   border: 0;
+  padding: 0;
   resize: none;
   outline: none;
+  overflow-y: auto;
   background: transparent;
   font-family: var(--font-serif);
   font-size: 16px;
   line-height: 1.45;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.card-header-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+}
+.icon-btn:hover { background: var(--soft); color: var(--ink); }
+
+/* Actions that float above a chip or text box, shown on hover or selection. */
+.hover-actions {
+  position: absolute;
+  top: -14px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--elev);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.file-chip:hover .hover-actions,
+.file-chip.is-selected .hover-actions,
+.textbox:hover .hover-actions,
+.textbox.is-selected .hover-actions,
+.textbox.is-editing .hover-actions { opacity: 1; pointer-events: auto; }
+
+/* File: compact chip */
+.file-chip {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--elev);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.file-chip.is-selected { box-shadow: 0 0 0 2px var(--accent), var(--shadow); }
+.file-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.file-meta strong {
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-meta span { font-size: 11px; color: var(--muted); }
+.file-icon { flex: none; display: inline-flex; color: var(--muted); }
+.file-icon[data-category="pdf"] { color: #c2410c; }
+.file-icon[data-category="image"] { color: #0f766e; }
+.file-icon[data-category="video"] { color: #7c3aed; }
+.file-icon[data-category="audio"] { color: #db2777; }
+.file-icon[data-category="code"] { color: #2563eb; }
+.file-icon[data-category="sheet"] { color: #15803d; }
+.file-icon[data-category="archive"] { color: #a16207; }
+.dark .file-icon[data-category="pdf"] { color: #fb923c; }
+.dark .file-icon[data-category="image"] { color: #5eead4; }
+.dark .file-icon[data-category="video"] { color: #c4b5fd; }
+.dark .file-icon[data-category="audio"] { color: #f9a8d4; }
+.dark .file-icon[data-category="code"] { color: #93c5fd; }
+.dark .file-icon[data-category="sheet"] { color: #86efac; }
+.dark .file-icon[data-category="archive"] { color: #fcd34d; }
+
+/* File: expanded preview */
+.file-card header { gap: 6px; }
+.file-preview.media { background: var(--canvas); }
+.file-preview-media { width: 100%; height: 100%; object-fit: contain !important; display: block; }
+.file-preview-frame { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+.file-preview-text {
+  background: transparent !important;
+  color: var(--ink) !important;
+  padding: 0 !important;
+  white-space: pre;
+}
+.file-preview-center { height: 100%; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.file-preview-message { color: var(--muted); font-size: 13px; text-align: center; }
+.file-preview-message a { color: var(--accent); }
+
+/* Text box: free text on the canvas, no card chrome */
+.textbox {
+  position: relative;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.textbox:hover { border-color: var(--line); }
+.textbox.is-selected, .textbox.is-editing { border-color: var(--accent); }
+.textbox-edit {
+  display: block;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  resize: none;
+  outline: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 18px;
+  line-height: 1.4;
+}
+.textbox-edit::placeholder { color: var(--muted); }
+/* Until editing, clicks go to the node so it can be selected and dragged; double-click edits. */
+.textbox:not(.is-editing) .textbox-edit { pointer-events: none; cursor: default; }
+.textbox:not(.is-editing) { cursor: grab; }
+.textbox-resize {
+  width: 8px !important;
+  height: 16px !important;
+  border-radius: 3px !important;
+  background: var(--elev) !important;
+  border: 1px solid var(--accent) !important;
 }
 .card a.path { color: var(--muted); word-break: break-all; font-family: var(--font-mono); font-size: 12px; }
 .mermaid-svg svg { max-width: 100%; height: auto; }

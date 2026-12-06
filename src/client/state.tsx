@@ -210,7 +210,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     async updateCard(id, patch) {
       const result = await api<{ card: Card }>(`/api/cards/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
-      setCanvas((prev) => ({ ...prev, cards: upsertCard(prev.cards, result.card) }));
+      // A patch that sets a size (expand/collapse) wins over the local size; otherwise keep local geometry.
+      const resized = typeof patch.width === "number" || typeof patch.height === "number";
+      setCanvas((prev) => ({ ...prev, cards: upsertCard(prev.cards, result.card, resized) }));
     },
     moveCards(items) {
       setCanvas((prev) => ({
@@ -287,11 +289,12 @@ function upsertSummary(current: SessionSummary[], session: Session): SessionSumm
   return [summary, ...rest].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-function upsertCard(cards: Card[], card: Card) {
+function upsertCard(cards: Card[], card: Card, takeSize = false) {
   const index = cards.findIndex((item) => item.id === card.id);
   if (index === -1) return [...cards, card];
   const next = cards.slice();
-  next[index] = { ...card, x: cards[index].x, y: cards[index].y, width: cards[index].width, height: cards[index].height };
+  const size = takeSize ? {} : { width: cards[index].width, height: cards[index].height };
+  next[index] = { ...card, x: cards[index].x, y: cards[index].y, ...size };
   return next;
 }
 
